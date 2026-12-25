@@ -2319,3 +2319,61 @@ class TestCodexShapedPayloads:
         }
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
         block_commands.main()  # should not raise
+
+
+class TestChainingEdgeCases:
+    """Blocked commands after heredocs, graphql queries, newlines and `&`."""
+
+    @pytest.mark.parametrize(
+        "command,expected",
+        [
+            ("cat <<EOF\nx\nEOF\ngit push", "git push"),
+            ("cat <<-EOF\n\tx\n\tEOF\nsudo ls", "sudo"),
+            ("echo '<<' && git push", "git push"),
+            ("cat <<EOF\ngit add x\n", "git add"),
+            ("git status\ngit push", "git push"),
+            ("sleep 1 & git push", "git push"),
+            ("gh api graphql -f query='{viewer{login}}' && git push", "git push"),
+            ("git push; gh api graphql -f query='{viewer{login}}'", "git push"),
+            ("gh api graphql -f query='mutation{x}' && ls", "gh api (mutation)"),
+            ("gh api -XPOST repos/o/r/issues", "gh api (mutation)"),
+            ("gh api --method=POST repos/o/r/issues", "gh api (mutation)"),
+            ("gh api --method=DELETE repos/o/r", "gh api (mutation)"),
+            ("git restore --staged --worktree f", "git restore (discard)"),
+            ("git restore -SW f", "git restore (discard)"),
+        ],
+    )
+    def test_blocked(self, command: str, expected: str) -> None:
+        assert block_commands.check_command(command) == expected
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh api graphql -f query='{viewer{login}}'",
+            "gh api -XGET repos/o/r",
+            "gh api --method=GET repos/o/r",
+            "git restore --staged f",
+            "ls 2>&1",
+            "ls &> out.txt",
+            "cat <<EOF | tee x\nhello\nEOF",
+        ],
+    )
+    def test_allowed(self, command: str) -> None:
+        assert block_commands.check_command(command) is None
+
+    def test_long_flag_run_is_linear(self) -> None:
+        flags = " ".join(f"-{chr(97 + i % 26)}{i}" for i in range(60))
+        assert block_commands.check_command(f"git {flags} status") is None
+        assert block_commands.check_command(f"git {flags} add f") == "git add"
+
+    def test_unexpected_crash_blocks(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def boom() -> None:
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(block_commands, "main", boom)
+        with pytest.raises(SystemExit) as exc_info:
+            block_commands._run()
+        assert exc_info.value.code == 2
+        assert "BLOCKED" in capsys.readouterr().err
