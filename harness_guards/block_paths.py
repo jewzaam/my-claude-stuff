@@ -90,7 +90,9 @@ def _has_command_chaining(command: str) -> bool:
     i = 0
     while i < len(command):
         ch = command[i]
-        if ch == "\\" and in_double and i + 1 < len(command):
+        # A backslash escapes the next character everywhere except inside
+        # single quotes (so `\"` does not toggle quote state, `\;` is no chain).
+        if ch == "\\" and not in_single and i + 1 < len(command):
             i += 2
             continue
         if ch == "'" and not in_double:
@@ -101,6 +103,10 @@ def _has_command_chaining(command: str) -> bool:
             return True
         i += 1
     return False
+
+
+_REDIRECT_PREFIX_RE = re.compile(r"^\d*[<>&]+")
+_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 
 
 def extract_paths_bash(command: str, cwd: str) -> list[str]:
@@ -118,7 +124,12 @@ def extract_paths_bash(command: str, cwd: str) -> list[str]:
 
     resolved: list[str] = []
     for token in tokens:
-        if not token.startswith("-"):
+        # Redirection glued to a path (`<~/.ssh/k`, `2>~/x`) and the value of
+        # `--opt=value` / `NAME=value` are paths too.
+        token = _REDIRECT_PREFIX_RE.sub("", token)
+        if token.startswith("-") or _ASSIGN_RE.match(token):
+            token = token.partition("=")[2]
+        if token:
             resolved.append(resolve_path(token, cwd))
     return resolved
 
@@ -190,7 +201,7 @@ def main() -> None:
 
     if tool_name == "WebFetch":
         url = tool_input.get("url", "")
-        if url.startswith("file://"):
+        if isinstance(url, str) and url.strip().lower().startswith("file:"):
             print(
                 "BLOCKED: file:// URI is not allowed (use the Read tool)",
                 file=sys.stderr,
@@ -205,5 +216,20 @@ def main() -> None:
             sys.exit(2)
 
 
+def _run() -> None:
+    """Run main(); an unexpected crash blocks (exit 2) instead of allowing.
+
+    An uncaught exception exits 1, which the harness treats as a non-blocking
+    hook error, so the access would go ahead unguarded.
+    """
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"BLOCKED: guard error ({type(exc).__name__})", file=sys.stderr)
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    _run()

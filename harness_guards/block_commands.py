@@ -15,7 +15,7 @@ Preprocessing pipeline:
   1. Strip heredoc bodies to avoid false positives from string literals
   2. Normalize backslashes to forward slashes for consistent path matching
   3. Check presplit patterns (pipe-to-shell) on full text
-  4. Split command chains (&&, ||, ;, |) respecting quoted strings
+  4. Split command chains (&&, ||, ;, |, &, newline) respecting quoted strings
   5. Check each segment against BLOCKED_PATTERNS
 
 Blocked categories:
@@ -64,7 +64,10 @@ _PATH = r"(?:[a-zA-Z0-9_.:/-]*/|\b)"
 _EXE = r"(?:\.exe)?"
 _ENV = r"(?:\benv\s+(?:-\S+\s+)*)?"
 # Optional flags between command and subcommand (e.g. git -C /path, make -f file)
-_FLAGS = r"(?:\s+(?:-\S+|\S+=\S+)(?:\s+\S+)?)*"
+# The optional argument is a plain word (not flag-shaped, not KEY=VALUE), so a
+# token can only be parsed one way and a long flag run cannot backtrack
+# exponentially.
+_FLAGS = r"(?:\s+(?:-\S+|\S+=\S+)(?:\s+(?![^\s=]+=\S)[^\s-]\S*)?)*"
 # Optional Windows-style single-letter flags: /q, /f, /S, etc.
 _WFLAGS = r"(?:\s+/[a-zA-Z])*"
 
@@ -87,6 +90,13 @@ PRESPLIT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "pipe-to-shell",
     ),
 ]
+
+# A heredoc: the `<<MARKER` line (kept, so text after the marker is still
+# checked), the body (dropped) and the terminator line.
+_HEREDOC_RE = re.compile(
+    r"(<<-?[ \t]*(['\"]?)(\w+)\2[^\n]*\n)(?:.*?\n)?[ \t]*\3[ \t]*(?=\n|$)",
+    re.DOTALL,
+)
 
 # Detect `gh api graphql` commands (with optional path/env/exe prefixes)
 _GH_API_GRAPHQL_RE = re.compile(rf"{_ENV}{_PATH}gh{_EXE}\s+api\s+graphql\b")
@@ -166,6 +176,14 @@ BLOCKED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # git restore (discard changes) — allow --staged which is safe
     (
         re.compile(rf"{_ENV}{_PATH}git{_EXE}{_FLAGS}\s+restore\b(?!.*--staged)"),
+        "git restore (discard)",
+    ),
+    # --staged --worktree still discards working tree changes
+    (
+        re.compile(
+            rf"{_ENV}{_PATH}git{_EXE}{_FLAGS}\s+restore\b.*"
+            r"(?:\s--worktree\b|\s-[a-zA-Z]*W\b)"
+        ),
         "git restore (discard)",
     ),
     # Unix filesystem destructive commands
@@ -426,7 +444,7 @@ BLOCKED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             rf"{_ENV}{_PATH}gh{_EXE}\s+api\b.*"
-            r"(?:(?:-X|--method)\s+(?!GET\b)\S+"
+            r"(?:(?:\s-X\s*|\s--method[\s=]\s*)(?!GET\b)\S+"
             r"|(?:--field|--raw-field|--input)\b"
             r"|\s-[fF]\s)"
         ),
@@ -540,7 +558,7 @@ BLOCKED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 
 def split_command_chain(command: str) -> list[str]:
-    """Split on &&, ||, ;, | respecting quoted strings.
+    """Split on &&, ||, ;, |, a lone &, newline respecting quoted strings.
 
     Character-by-character parser tracking single/double quote state.
     Returns stripped non-empty segments.
@@ -584,8 +602,12 @@ def split_command_chain(command: str) -> list[str]:
                 current = []
                 i += 2
                 continue
-            # Check for ; or |
-            if ch in (";", "|"):
+            # ; | newline and a lone & (not part of >&, <&, &>)
+            if ch in (";", "|", "\n") or (
+                ch == "&"
+                and not command.startswith((">", "<"), i + 1)
+                and (i == 0 or command[i - 1] not in "<>&")
+            ):
                 segment = "".join(current).strip()
                 if segment:
                     segments.append(segment)
@@ -614,8 +636,9 @@ def check_command(command: str) -> str | None:
       4. Split command chains respecting quoted strings
       5. Check each segment against BLOCKED_PATTERNS
     """
-    # 1. Strip heredoc body
-    check_text = command.split("<<")[0] if "<<" in command else command
+    # 1. Strip heredoc bodies, keep everything else (an unterminated heredoc
+    # is not stripped, so its text is still checked)
+    check_text = _HEREDOC_RE.sub(r"\1", command)
     # 2. Normalize backslashes to forward slashes
     check_text = check_text.replace("\\", "/")
 
@@ -624,19 +647,19 @@ def check_command(command: str) -> str | None:
         if pattern.search(check_text):
             return name
 
-    # 3b. GraphQL query exception: gh api graphql with -f/-F flags is only
-    # mutating if the query contains a 'mutation' operation.  Query operations
-    # (explicit 'query' keyword or shorthand '{...}') are read-only.
-    if _GH_API_GRAPHQL_RE.search(check_text):
-        if _GRAPHQL_MUTATION_RE.search(check_text):
-            return "gh api (mutation)"
-        return None
-
     # 4. Split into chain segments
     segments = split_command_chain(check_text)
 
     # 5. Check each segment against blocked patterns
     for segment in segments:
+        # GraphQL query exception, for this segment only: gh api graphql with
+        # -f/-F flags is mutating only if the query contains a 'mutation'
+        # operation.  Query operations (explicit 'query' keyword or shorthand
+        # '{...}') are read-only.  Other segments are still checked.
+        if _GH_API_GRAPHQL_RE.search(segment):
+            if _GRAPHQL_MUTATION_RE.search(segment):
+                return "gh api (mutation)"
+            continue
         for pattern, name in BLOCKED_PATTERNS:
             if pattern.search(segment):
                 return name
@@ -690,5 +713,20 @@ def main() -> None:
         sys.exit(2)
 
 
+def _run() -> None:
+    """Run main(); an unexpected crash blocks (exit 2) instead of allowing.
+
+    An uncaught exception exits 1, which the harness treats as a non-blocking
+    hook error, so the command would run unguarded.
+    """
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"BLOCKED: guard error ({type(exc).__name__})", file=sys.stderr)
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    _run()

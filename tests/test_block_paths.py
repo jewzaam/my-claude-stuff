@@ -588,3 +588,54 @@ class TestCodexShapedPayloads:
         }
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
         block_paths.main()  # should not raise
+
+
+class TestEscapesAndAttachedPaths:
+    """Quote-escape handling and paths glued to flags or redirections."""
+
+    def test_escaped_quote_does_not_hide_semicolon(self) -> None:
+        assert block_paths._has_command_chaining('echo \\" ; ls')
+
+    def test_escaped_semicolon_is_not_chaining(self) -> None:
+        assert not block_paths._has_command_chaining("find . -exec ls {} \\;")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"cat --file={HOME}/.ssh/key",
+            f"cat <{HOME}/.ssh/key",
+            f"cat 0<{HOME}/.ssh/key",
+            f"echo x >{HOME}/.aws/config",
+            f"X={HOME}/.ssh cat y",
+        ],
+    )
+    def test_attached_sensitive_paths_blocked(
+        self, command: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
+        with pytest.raises(SystemExit) as exc_info:
+            block_paths.main()
+        assert exc_info.value.code == 2
+
+    @pytest.mark.parametrize("url", ["FILE:///etc/passwd", "  file:///etc/passwd"])
+    def test_webfetch_file_scheme_case_and_space(
+        self, url: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = {"tool_name": "WebFetch", "tool_input": {"url": url}, "cwd": "/tmp"}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
+        with pytest.raises(SystemExit) as exc_info:
+            block_paths.main()
+        assert exc_info.value.code == 2
+
+    def test_unexpected_crash_blocks(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def boom() -> None:
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(block_paths, "main", boom)
+        with pytest.raises(SystemExit) as exc_info:
+            block_paths._run()
+        assert exc_info.value.code == 2
+        assert "BLOCKED" in capsys.readouterr().err
