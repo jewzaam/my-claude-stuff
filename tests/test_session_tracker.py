@@ -552,3 +552,49 @@ class TestGetProjectCost:
         (tmp_path / "stray-file.txt").write_text("not a dir")
 
         assert get_project_cost("/proj/a", base_dir=tmp_path) == pytest.approx(4.00)
+
+
+class TestReviewFixes:
+    def test_corrupt_snapshot_keeps_prior_cost(self, tmp_path, caplog):
+        from datetime import date as date_mod, timedelta
+
+        yesterday = tmp_path / (date_mod.today() - timedelta(days=1)).isoformat()
+        yesterday.mkdir(parents=True)
+        (yesterday / "abc-123.json").write_text(
+            json.dumps(_make_session_data(cost_usd=4.0))
+        )
+        today_dir = tmp_path / date_mod.today().isoformat()
+        today_dir.mkdir(parents=True)
+        (today_dir / "abc-123.json").write_text("not valid json{{{")
+
+        with caplog.at_level("WARNING"):
+            track_session(_make_session_data(cost_usd=5.0), base_dir=tmp_path)
+
+        saved = json.loads((today_dir / "abc-123.json").read_text())
+        assert saved["_prior_cost"] == 4.0
+        assert "unreadable session file" in caplog.text
+
+    def test_write_failure_is_logged(self, tmp_path, caplog):
+        blocker = tmp_path / "blocker"
+        blocker.write_text("not a dir")
+        with caplog.at_level("WARNING"):
+            track_session(_make_session_data(), base_dir=blocker / "sub")
+        assert "write failed" in caplog.text
+
+    def test_unreadable_files_are_logged(self, tmp_path, caplog):
+        from datetime import date as date_mod
+
+        today_dir = tmp_path / date_mod.today().isoformat()
+        today_dir.mkdir(parents=True)
+        (today_dir / "bad.json").write_text("{{{")
+        with caplog.at_level("WARNING"):
+            assert get_daily_cost(base_dir=tmp_path) == 0.0
+        assert "bad.json" in caplog.text
+
+    def test_project_cost_counts_multi_day_session_once(self, tmp_path):
+        proj = "/home/user/p"
+        for day, cost in (("2026-03-18", 2.0), ("2026-03-19", 3.5)):
+            d = tmp_path / day
+            d.mkdir()
+            (d / "s1.json").write_text(json.dumps(_make_session_data("s1", cost, proj)))
+        assert get_project_cost(proj, base_dir=tmp_path) == pytest.approx(3.5)

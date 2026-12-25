@@ -86,8 +86,18 @@ sudo rm /etc/claude-code/managed-settings.json
 Scripts run from `~/.claude/my-claude-stuff/scripts/`, not from this repo directly. This prevents untested changes from executing immediately.
 
 ```bash
-make reconcile    # copies config + scripts to ~/.claude/
+make reconcile    # migrate, install the guards, copy config + scripts to ~/.claude/
 ```
+
+`make reconcile` runs three steps in order:
+
+1. `migrate` merges the legacy `~/.claude/session-tracker`, `prompt-log` and
+   `statusline-cache` directories into `~/.claude/my-claude-stuff-data/`
+   (existing files are never overwritten) and then **deletes** each legacy
+   directory, but only when every file in it exists in the new location.
+2. `pip install --user .` installs the `harness_guards` package into the hook
+   interpreter (`py -3` on Windows, `python3` elsewhere).
+3. `scripts/reconcile.py` copies config and scripts to `~/.claude/`.
 
 ## Development
 

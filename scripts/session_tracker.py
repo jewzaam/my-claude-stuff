@@ -16,6 +16,7 @@ Layout:
 """
 
 import json
+import logging
 import re
 import sys
 from datetime import date
@@ -26,6 +27,9 @@ if _scripts_parent not in sys.path:
     sys.path.insert(0, _scripts_parent)
 
 from scripts.config import DATA_DIR  # noqa: E402
+
+# Child of the "statusline" logger so records reach its log file.
+logger = logging.getLogger("statusline.session_tracker")
 
 DEFAULT_DIR = DATA_DIR / "session-tracker"
 SESSION_FILE_SUFFIX = ".json"
@@ -63,13 +67,17 @@ def track_session(data, base_dir=DEFAULT_DIR):
                 with open(session_file, "r", encoding="utf-8") as fh:
                     existing = json.load(fh)
                 data = dict(data, _prior_cost=existing.get("_prior_cost", 0.0))
-            except (json.JSONDecodeError, OSError):
-                data = dict(data, _prior_cost=0.0)
+            except (json.JSONDecodeError, OSError) as exc:
+                # Re-derive the baseline instead of resetting it to 0, which
+                # would count the whole cumulative cost as today's spend.
+                logger.warning("unreadable session file %s: %s", session_file, exc)
+                prior = _find_prior_cost(session_file.name, today_str, base_dir)
+                data = dict(data, _prior_cost=prior)
 
         with open(session_file, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("session snapshot write failed for %s: %s", session_id, exc)
 
 
 def _normalize_project_dir(path):
@@ -129,7 +137,8 @@ def get_daily_cost(base_dir=DEFAULT_DIR):
             session_cost = (data.get("cost") or {}).get("total_cost_usd", 0.0)
             prior_cost = data.get("_prior_cost", 0.0)
             total += session_cost - prior_cost
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("skipping unreadable %s: %s", session_file, exc)
             continue
     return total
 
@@ -159,7 +168,8 @@ def get_previous_day_cost(base_dir=DEFAULT_DIR):
                 data = json.load(fh)
             total += (data.get("cost") or {}).get("total_cost_usd", 0.0)
             count += 1
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("skipping unreadable %s: %s", sf, exc)
             continue
     return total, count
 
@@ -168,13 +178,15 @@ def get_project_cost(project_dir, base_dir=DEFAULT_DIR):
     """Sum cost.total_cost_usd across ALL dates for sessions matching project_dir.
 
     Normalizes project_dir (stripping git-worktrees suffixes) before comparison.
+    A session's cost is cumulative and is snapshotted once per day it was
+    active, so each session counts once, at its highest recorded cost.
     """
     base = Path(base_dir)
     if not base.is_dir():
         return 0.0
 
     normalized_query = _normalize_project_dir(project_dir)
-    total = 0.0
+    by_session: dict[str, float] = {}
 
     for date_dir in base.iterdir():
         if not date_dir.is_dir():
@@ -189,7 +201,11 @@ def get_project_cost(project_dir, base_dir=DEFAULT_DIR):
                 if not session_project:
                     continue
                 if _normalize_project_dir(session_project) == normalized_query:
-                    total += (data.get("cost") or {}).get("total_cost_usd", 0.0)
-            except (json.JSONDecodeError, OSError):
+                    cost = (data.get("cost") or {}).get("total_cost_usd", 0.0)
+                    by_session[session_file.stem] = max(
+                        by_session.get(session_file.stem, 0.0), cost
+                    )
+            except (json.JSONDecodeError, OSError) as exc:
+                logger.warning("skipping unreadable %s: %s", session_file, exc)
                 continue
-    return total
+    return sum(by_session.values())

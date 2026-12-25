@@ -48,6 +48,11 @@ def models_url(base_url: str) -> str:
     parts = urllib.parse.urlsplit(base_url.strip())
     if not parts.scheme or not parts.netloc:
         raise RefreshError(f"Not an absolute URL: {base_url!r}")
+    # The API key / bearer token is sent to this URL: never in cleartext
+    # (plain http only for a local provider) and never a non-HTTP scheme.
+    local = parts.hostname in ("localhost", "127.0.0.1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        raise RefreshError(f"Base URL must use https: {base_url!r}")
 
     path = parts.path.rstrip("/")
     if not path.endswith("/v1"):

@@ -77,9 +77,15 @@ migrate:  ## Merge legacy data dirs into my-claude-stuff-data/
 	@for dir in session-tracker prompt-log statusline-cache; do \
 		if [ -d "$(HOME_DIR)/.claude/$$dir" ]; then \
 			echo "Migrating $$dir -> $(DATA_DIR)/$$dir"; \
-			cp -rn "$(HOME_DIR)/.claude/$$dir/." "$(DATA_DIR)/$$dir/" 2>/dev/null || \
-			cp -r --no-clobber "$(HOME_DIR)/.claude/$$dir/." "$(DATA_DIR)/$$dir/" 2>/dev/null || \
-			cp -r "$(HOME_DIR)/.claude/$$dir/." "$(DATA_DIR)/$$dir/"; \
+			mkdir -p "$(DATA_DIR)/$$dir"; \
+			cp -rn "$(HOME_DIR)/.claude/$$dir/." "$(DATA_DIR)/$$dir/" || true; \
+			missing=$$(cd "$(HOME_DIR)/.claude/$$dir" && find . -type f | \
+				while IFS= read -r f; do [ -e "$(DATA_DIR)/$$dir/$$f" ] || echo "$$f"; done); \
+			if [ -n "$$missing" ]; then \
+				echo "migrate failed for $$dir: not copied, source kept:" >&2; \
+				echo "$$missing" >&2; \
+				exit 1; \
+			fi; \
 			rm -rf "$(HOME_DIR)/.claude/$$dir"; \
 		fi; \
 	done

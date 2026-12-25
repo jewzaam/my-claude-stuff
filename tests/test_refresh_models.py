@@ -312,3 +312,19 @@ class TestMain:
         assert document["modelPicker"]["options"] == [
             {"model": "model-1", "label": "model 1"}
         ]
+
+
+class TestModelsUrlScheme:
+    @pytest.mark.parametrize(
+        "url",
+        ["http://provider.example", "file:///etc/hosts", "ftp://provider.example"],
+    )
+    def test_rejects_non_https_remote(self, url):
+        with pytest.raises(RefreshError):
+            models_url(url)
+
+    @pytest.mark.parametrize(
+        "url", ["http://localhost:8080", "http://127.0.0.1:8080/v1"]
+    )
+    def test_allows_http_for_local_provider(self, url):
+        assert models_url(url).endswith("/v1/models?limit=1000")

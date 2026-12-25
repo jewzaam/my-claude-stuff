@@ -43,7 +43,7 @@ simply off. `make reconcile` installs the package into that interpreter
 | Event | Matcher | Purpose |
 |-------|---------|---------|
 | `PreToolUse` | `*` | Check tool permissions before execution |
-| `Notification` | `*` | Scan tool output for injection/leakage |
+| `PostToolUse` | `*` | Scan tool output for injection/leakage |
 | `UserPromptSubmit` | `*` | Scan user prompts |
 
 #### hooks-noop (`hooks-noop.json`)

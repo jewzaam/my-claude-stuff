@@ -83,11 +83,15 @@ def load_settings_with_fragments(src_dir: Path, dest_dir: Path | None = None) ->
     fragments = []
     if d_dir.is_dir():
         fragments += sorted(d_dir.glob("*.json"), key=lambda p: p.name)
-    if dest_dir is not None:
-        fragments += skill_fragments(dest_dir)
+    skill_paths = skill_fragments(dest_dir) if dest_dir is not None else []
+    fragments += skill_paths
 
     for fragment_path in fragments:
         fragment = json.loads(fragment_path.read_text(encoding="utf-8"))
+        if fragment_path in skill_paths:
+            # Skills register hooks only: drop anything else (permissions,
+            # env, ...) so an installed skill cannot widen the global config.
+            fragment = {k: v for k, v in fragment.items() if k == "hooks"}
         data = merge_settings(data, fragment)
         logger.debug("merged fragment: %s", fragment_path)
 
