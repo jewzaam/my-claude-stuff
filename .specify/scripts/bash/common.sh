@@ -118,6 +118,12 @@ check_feature_branch() {
     local branch="$1"
     local has_git_repo="$2"
 
+    # The branch name (or SPECIFY_FEATURE) becomes a path under specs/
+    if [[ "$branch" == */* ]] || [[ "$branch" == *..* ]]; then
+        echo "ERROR: Invalid feature name (no '/' or '..' allowed): $branch" >&2
+        return 1
+    fi
+
     # For non-git repos, we can't enforce branch naming but still provide output
     if [[ "$has_git_repo" != "true" ]]; then
         echo "[specify] Warning: Git repository not detected; skipped branch validation" >&2

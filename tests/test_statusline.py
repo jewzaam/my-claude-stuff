@@ -218,3 +218,11 @@ class TestMain:
         raw = capsys.readouterr().out.strip()
         output = re.sub(r"\033\[[0-9;]*m", "", raw)
         assert "S/T/P: $0.50 / $1.00 / $245.00" in output
+
+
+class TestInvalidStdinLogged:
+    def test_invalid_stdin_is_logged(self, monkeypatch, capsys, caplog):
+        monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+        with caplog.at_level("WARNING", logger="statusline"):
+            statusline.main()
+        assert "invalid statusline stdin" in caplog.text

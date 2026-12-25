@@ -143,7 +143,8 @@ def main():
     _configure_logging()
     try:
         data = json.load(sys.stdin)
-    except (json.JSONDecodeError, EOFError):
+    except (json.JSONDecodeError, EOFError) as exc:
+        logger.warning("invalid statusline stdin: %s", exc)
         print("Claude Code")
         return
 
